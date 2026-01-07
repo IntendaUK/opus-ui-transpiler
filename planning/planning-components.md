@@ -1,5 +1,5 @@
 # Component Transpilation
-A component is any dashboard that doesn't have "acceptPrps" defined inside the root level object. I will look something like this:
+In this document, we ignore components where the 'traits' key is defined and is an array containing more than 0 entries. We also ignore components that have the 'trait' key specified. It will look something like this:
 
 ```json
 {
@@ -18,7 +18,7 @@ A component is any dashboard that doesn't have "acceptPrps" defined inside the r
 
 Not all component can have child components (wgts) but note that child components can be infinitely nested.
 
-What we need to do is convert it to this:
+What we need to do is convert it to something like this:
 
 ```jsx
 import { ExternalComponent } from '@intenda/opus-ui';

@@ -1,316 +1,488 @@
-// classifier.js
-// Node.js app to traverse app.json, classify components, and export results
+#!/usr/bin/env node
+
+/**
+ * classify.js
+ * - Reads app.json in the current folder
+ * - Traverses objects under `dashboard` (never traversing into a `traits` array)
+ * - Identifies components (per the rules)
+ * - Classifies base type and children (per the scenarios/rules)
+ * - Exports:
+ *    - resolved.json: [{ path, type, basePath?, children }]
+ *    - unclassified.json: [{ path, component: <component with resolved trait defs if present> }]
+ * - Logs counts and % resolved
+ */
 
 const fs = require('fs');
 const path = require('path');
 
-const APP_PATH = path.join(process.cwd(), 'app.json');
-const UNRESOLVED_PATH = path.join(process.cwd(), 'unclassified.json');
-const RESOLVED_PATH = path.join(process.cwd(), 'resolved.json');
-
-// ---------------- helpers ----------------
-
-function loadApp () {
-	return JSON.parse(fs.readFileSync(APP_PATH, 'utf8'));
+const APP_PATH = path.resolve(process.cwd(), 'app.json');
+if (!fs.existsSync(APP_PATH)) {
+	console.error(`Could not find app.json at ${APP_PATH}`);
+	process.exit(1);
 }
 
-function isFunctionalTrait (obj) {
-	return (
-		obj &&
-    typeof obj === 'object' &&
-    'acceptPrps' in obj &&
-    !('traits' in obj) &&
-    'prps' in obj &&
-    !('type' in obj) &&
-    !('wgts' in obj)
-	);
+const app = JSON.parse(fs.readFileSync(APP_PATH, 'utf8'));
+const dashboard = app && app.dashboard;
+if (!dashboard || typeof dashboard !== 'object') {
+	console.error('app.json must contain a top-level "dashboard" object.');
+	process.exit(1);
 }
 
-function isComponent (obj, parentKey, grandparentKey, parentIsArray) {
-	if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return false;
+// ---------- Helpers ----------
 
-	if (
-		!('type' in obj ||
-      'scope' in obj ||
-      'relId' in obj ||
-      'acceptPrps' in obj ||
-      'trait' in obj ||
-      'traits' in obj)
-	)
-		return false;
+const BAD_TYPE_CHARS = ['%', '{', '('];
 
-	if ('traits' in obj && (!Array.isArray(obj.traits) || obj.traits.length === 0)) return false;
-	if ('key' in obj) return false; // grid column configs
-	if (isFunctionalTrait(obj)) return false;
-	if (parentKey === 'acceptPrps') return false; // trait prop spec
-	if (parentKey === 'acceptArgs') return false; // function arg spec
-	if (
-		parentKey === 'actions' ||
-    parentKey === 'chain' ||
-    parentKey === 'morphActions' ||
-    (parentKey === 'traitArray' && parentIsArray) ||
-    grandparentKey === 'branch' ||
-    parentKey === 'reduction' ||
-    parentKey === 'true' ||
-    parentKey === 'false'
-	) return false; // script actions
+const isPlainObject = v => v && typeof v === 'object' && !Array.isArray(v);
 
-	return true;
-}
+// Get a value from the root `app.dashboard` by a slash path,
+// appending ".json" to the last segment as per spec.
+function getTraitDefByPathString (traitPath) {
+	if (typeof traitPath !== 'string' || !traitPath.trim()) return undefined;
 
-// Normalize shorthand { trait, traitPrps } into traits array
-function normalizeTraits (component) {
-	if (component.trait) {
-		const t = { trait: component.trait };
-		if (component.traitPrps) t.traitPrps = component.traitPrps;
-		component.traits = Array.isArray(component.traits) ? [...component.traits, t] : [t];
-		delete component.trait;
-		delete component.traitPrps;
-	}
+	const parts = traitPath.split('/').filter(Boolean);
+	if (parts.length === 0) return undefined;
 
-	return component;
-}
+	const last = parts.pop();
+	const lastWithJson = `${last}.json`;
+	const fullParts = [...parts, lastWithJson];
 
-/**
- * Resolve a trait path like "@l2_modal_panel/index"
- * → go into app.dashboard["@l2_modal_panel"]["index.json"]
- */
-function resolveTrait (app, traitPath) {
-	if (!traitPath) return null;
-	const parts = traitPath.split('/');
-	let node = app.dashboard;
-	for (let i = 0; i < parts.length; i++) {
-		const part = parts[i];
-		const key = i === parts.length - 1 ? part + '.json' : part;
-		if (!(key in node)) return null;
-		node = node[key];
+	// Navigate from dashboard
+	let node = dashboard;
+	for (const seg of fullParts) {
+		if (!isPlainObject(node) || !(seg in node)) return undefined;
+		node = node[seg];
 	}
 
 	return node;
 }
 
-// recursively walk traits until a type is found (scenario 5)
-function recursiveResolveTrait (app, traitPath, seen = new Set(), depth = 0) {
-	if (!traitPath) return null;
-	if (depth > 50) {
-		console.warn(`[MAX-DEPTH] ${traitPath}`);
+// Narrow helper to test if ANY trait (recursively) has type or wgts at root
+function traitChainHasTypeOrWgts (traitObj, seen = new Set()) {
+	if (!isPlainObject(traitObj)) return false;
+	const nodeId = traitObj; // object identity as key
+	if (seen.has(nodeId)) return false;
+	seen.add(nodeId);
 
-		return null;
-	}
-	if (seen.has(traitPath)) {
-		console.warn(`[CYCLE] already seen ${traitPath}`);
+	if (traitObj.type || (Array.isArray(traitObj.wgts) && traitObj.wgts.length > 0))
+		return true;
 
-		return null;
-	}
+	// Recurse into its own trait defs (root-level only)
+	const traits = traitObj.traits;
+	if (Array.isArray(traits)) {
+		for (const t of traits) {
+			let def = null;
+			if (typeof t === 'string')
+				def = getTraitDefByPathString(t);
+			else if (isPlainObject(t) && t.trait)
+				def = t.def ?? getTraitDefByPathString(t.trait);
 
-	console.log(`[RESOLVE] depth=${depth} path=${traitPath}`);
-	seen.add(traitPath);
-
-	const def = resolveTrait(app, traitPath);
-	if (!def) {
-		console.warn(`[MISSING DEF] ${traitPath}`);
-
-		return null;
-	}
-
-	if (def.type) {
-		console.log(`[FOUND TYPE] ${traitPath} -> ${def.type}`);
-
-		return {
-			type: def.type,
-			basePath: traitPath,
-			children: Array.isArray(def.wgts) ? def.wgts.length : 0
-		};
-	}
-
-	if (Array.isArray(def.traits) && def.traits.length > 0) {
-		for (const tr of def.traits) {
-			const subPath = typeof tr === 'string' ? tr : tr?.trait;
-			if (subPath) {
-				console.log(`  [DESCEND] from ${traitPath} -> ${subPath}`);
-				const res = recursiveResolveTrait(app, subPath, seen, depth + 1);
-				if (res) return res;
-			}
+			if (def && traitChainHasTypeOrWgts(def, seen)) return true;
 		}
 	}
 
-	return null;
+	return false;
 }
 
-// ---------------- classification ----------------
+// Determine if an object is a FUNCTIONAL TRAIT per both scenarios
+function isFunctionalTrait (obj) {
+	if (!isPlainObject(obj)) return false;
+	const hasAcceptPrps = Object.prototype.hasOwnProperty.call(obj, 'acceptPrps');
+	const hasPrps = Object.prototype.hasOwnProperty.call(obj, 'prps');
+	const hasType = Object.prototype.hasOwnProperty.call(obj, 'type');
+	const hasWgts = Array.isArray(obj.wgts);
 
-function classifyComponent (component, app) {
-	// Normalize shorthand trait → traits array
-	component = normalizeTraits(component);
+	if (!(hasAcceptPrps && hasPrps)) return false;
 
-	// type with % or { → unclassified
-	if (component.type && (component.type.includes('%') || component.type.includes('{')))
-		return { classified: false };
+	// Scenario A: acceptPrps + prps, but no type, no wgts
+	if (!hasType && !hasWgts && !Array.isArray(obj.traits))
+		return true;
 
-	const traits = component.traits || [];
-	const resolvedTraits = traits.map(tr => {
-		if (typeof tr === 'string') {
-			return {
-				trait: tr,
-				def: resolveTrait(app, tr)
-			};
-		} else if (tr && tr.trait) {
-			return {
-				...tr,
-				def: resolveTrait(app, tr.trait)
-			};
-		}
-
-		return tr;
-	});
-
-	// if any trait does not resolve → ignore this component
-	if (resolvedTraits.some(t => t && !t.def && typeof t.trait === 'string')) {
-		console.warn(`[IGNORE COMPONENT] unresolved trait in ${component.scope || component.relId || 'unknown'}`);
-
-		return {
-			classified: false,
-			ignore: true
-		};
+	// Scenario B: acceptPrps + prps + traits present, and NONE of its traits (recursively) have type or wgts
+	if (Array.isArray(obj.traits)) {
+		// Build a pseudo "trait root" that matches the def shape (root-level)
+		const tmp = { traits: obj.traits };
+		const anyTypeOrWgts = traitChainHasTypeOrWgts(tmp);
+		if (!anyTypeOrWgts) return true;
 	}
 
-	const traitDefs = resolvedTraits.map(t => t.def).filter(Boolean);
+	return false;
+}
 
-	// --- Scenario 1 ---
-	if (component.type && traits.length === 0) {
-		return {
-			classified: true,
-			type: component.type,
-			children: Array.isArray(component.wgts) ? component.wgts.length : 0
-		};
+// Determine if current object position is one of the "script action" spots
+function isScriptActionPosition (ctx) {
+	const { parentKey, grandparentKey, parentIsArray, parent } = ctx;
+
+	// Immediate parent array under specific keys
+	if (parentKey === 'actions' && Array.isArray(parent)) return true;
+	if (parentKey === 'chain' && Array.isArray(parent)) return true;
+	if (parentKey === 'morphActions' && Array.isArray(parent)) return true;
+
+	// traitArray with parent value an array
+	if (parentKey === 'traitArray' && Array.isArray(parent)) return true;
+
+	// grandparent 'branch' and parent key any string/integer (parent is object; value is array of actions)
+	if (grandparentKey === 'branch' && (typeof parentKey === 'string' || typeof parentKey === 'number'))
+		return true;
+
+	// immediate parent key true/false
+	if (parentKey === 'true' || parentKey === 'false') return true;
+
+	// immediate parent key is 'reduction'
+	if (parentKey === 'reduction') return true;
+
+	return false;
+}
+
+// Is trait prop spec? Immediate parent key is acceptPrps
+function isTraitPropSpec (ctx) {
+	return ctx.parentKey === 'acceptPrps';
+}
+
+// Is function arg spec? Immediate parent key is acceptArgs
+function isFunctionArgSpec (ctx) {
+	return ctx.parentKey === 'acceptArgs';
+}
+
+// Component test per spec (before exclusions based on context)
+function hasComponentishKeys (o) {
+	return (
+		'type' in o ||
+    'scope' in o ||
+    'relId' in o ||
+    'acceptPrps' in o ||
+    'trait' in o ||
+    'traits' in o
+	);
+}
+
+// Traits must be an array (and >0) if present
+function traitsArrayOk (o) {
+	if (!('traits' in o)) return true; // not present is fine
+
+	return Array.isArray(o.traits) && o.traits.length > 0;
+}
+
+// Grid column config exclusion: has a `key` property
+function hasGridColumnKey (o) {
+	return Object.prototype.hasOwnProperty.call(o, 'key');
+}
+
+// If component uses shorthand { trait, traitPrps }, normalize to traits: [{trait, traitPrps}]
+function normalizeTraitShorthand (o) {
+	if (o && isPlainObject(o) && o.trait && !o.traits) {
+		const t = { trait: o.trait };
+		if (o.traitPrps) t.traitPrps = o.traitPrps;
+		o.traits = [t];
 	}
 
-	// --- Scenario 2 ---
-	if (component.type && traits.length > 0) {
-		const badDefs = traitDefs.some(td => td?.type || td?.wgts || td?.traits);
-		if (!badDefs) {
-			return {
-				classified: true,
-				type: component.type,
-				children: Array.isArray(component.wgts) ? component.wgts.length : 0
-			};
-		}
-	}
+	return o;
+}
 
-	// --- Scenario 3 ---
-	if (component.type && traits.length > 0) {
-		const badDefs = traitDefs.some(td => td?.wgts || td?.traits);
-		const typedTraits = traitDefs.filter(td => td?.type);
-		if (typedTraits.length >= 1 && !badDefs) {
-			return {
-				classified: true,
-				type: component.type,
-				children: Array.isArray(component.wgts) ? component.wgts.length : 0
-			};
-		}
-	}
+// Resolve traits array entries to include their `def` inline (for export or classification).
+// Return { resolvedEntries, anyMissing }
+function resolveTraitsArrayEntries (traits) {
+	const entries = [];
+	let anyMissing = false;
 
-	// --- Scenario 4 ---
-	if (!component.type && traits.length > 0) {
-		const typedTraits = traitDefs.filter(td => td?.type);
-		const badDefs = traitDefs.some(td => td?.wgts || td?.traits);
-		if (typedTraits.length === 1 && !badDefs) {
-			return {
-				classified: true,
-				type: typedTraits[0].type,
-				basePath: resolvedTraits.find(t => t.def?.type)?.trait,
-				children: Array.isArray(component.wgts) ? component.wgts.length : 0
-			};
-		}
-	}
-
-	// --- Scenario 5 ---
-	if (!component.type && traits.length > 0 && !component.wgts) {
-		for (const t of resolvedTraits) {
-			const traitPath = typeof t === 'string' ? t : t?.trait;
-			const res = recursiveResolveTrait(app, traitPath);
-			if (res) {
-				return {
-					classified: true,
-					type: res.type,
-					basePath: res.basePath,
-					children: res.children
-				};
+	for (const item of traits) {
+		if (typeof item === 'string') {
+			const def = getTraitDefByPathString(item);
+			if (!def) {
+				anyMissing = true; continue;
 			}
+			entries.push({
+				trait: item,
+				def
+			});
+		} else if (isPlainObject(item) && item.trait) {
+			const def = item.def ?? getTraitDefByPathString(item.trait);
+			if (!def) {
+				anyMissing = true; continue;
+			}
+			const { trait, traitPrps, ...rest } = item;
+			entries.push({
+				trait,
+				traitPrps,
+				def,
+				...rest
+			});
+		} else {
+			// Unknown shape -> skip/mark missing
+			anyMissing = true;
 		}
 	}
 
-	// default → unresolved
 	return {
-		classified: false,
-		traits: resolvedTraits
+		resolvedEntries: entries,
+		anyMissing
 	};
 }
 
-// ---------------- traversal ----------------
+// Recursively search trait chain for first type and first wgts (root-level in defs)
+function findTypeAndChildrenViaTraits (traitsDefs) {
+	let foundType;
+	let foundWgts;
+	let basePath; // path string of the trait that supplied the type (first time we find one)
 
-function traverse (
-	node,
-	app,
-	currentPath = [],
-	parentKey = null,
-	grandparentKey = null,
-	parentIsArray = false,
-	results = {
-		resolved: [],
-		unresolved: []
-	}
-) {
-	if (typeof node !== 'object' || node === null) return results;
+	const seen = new Set();
 
-	if (isComponent(node, parentKey, grandparentKey, parentIsArray)) {
-		const classification = classifyComponent(node, app);
-		if (classification.classified) {
-			results.resolved.push({
-				path: currentPath.join('/'),
-				type: classification.type,
-				basePath: classification.basePath,
-				children: classification.children
-			});
-		} else if (!classification.ignore) {
-			const compCopy = JSON.parse(JSON.stringify(node));
-			if (classification.traits) compCopy.traits = classification.traits;
-			results.unresolved.push({
-				path: currentPath.join('/'),
-				component: compCopy
-			});
+	function dive (def, providerPath) {
+		if (!isPlainObject(def)) return;
+		if (seen.has(def)) return;
+		seen.add(def);
+
+		if (!foundType && def.type) {
+			foundType = def.type;
+			basePath = providerPath || basePath;
+		}
+		if (!foundWgts && Array.isArray(def.wgts))
+			foundWgts = def.wgts;
+
+		if (Array.isArray(def.traits)) {
+			// Recurse into trait defs in order
+			for (const t of def.traits) {
+				let def2 = null;
+				let pathStr = null;
+				if (typeof t === 'string') {
+					pathStr = t;
+					def2 = getTraitDefByPathString(t);
+				} else if (isPlainObject(t) && t.trait) {
+					pathStr = t.trait;
+					def2 = t.def ?? getTraitDefByPathString(t.trait);
+				}
+				if (def2) {
+					dive(def2, pathStr);
+					if (foundType && foundWgts) return; // early out if both found
+				}
+			}
 		}
 	}
 
-	if (Array.isArray(node)) {
-		node.forEach((child, i) =>
-			traverse(child, app, [...currentPath, i], parentKey, grandparentKey, true, results)
-		);
-	} else {
-		for (const key of Object.keys(node))
-			traverse(node[key], app, [...currentPath, key], key, parentKey, Array.isArray(node), results);
+	for (const { trait, def } of traitsDefs) {
+		dive(def, trait);
+		if (foundType && foundWgts) break;
 	}
 
-	return results;
+	return {
+		type: foundType,
+		wgts: foundWgts,
+		basePath
+	};
 }
 
-// ---------------- main ----------------
+function containsBadTypeChars (typeStr) {
+	if (typeof typeStr !== 'string') return false;
 
-function main () {
-	const app = loadApp();
-	const results = traverse(app.dashboard, app, ['dashboard']);
-
-	fs.writeFileSync(RESOLVED_PATH, JSON.stringify(results.resolved, null, 2));
-	fs.writeFileSync(UNRESOLVED_PATH, JSON.stringify(results.unresolved, null, 2));
-
-	const resolvedCount = results.resolved.length;
-	const unresolvedCount = results.unresolved.length;
-	const total = resolvedCount + unresolvedCount;
-	const pct = total === 0 ? 0 : ((resolvedCount / total) * 100).toFixed(2);
-
-	console.log(`Resolved: ${resolvedCount}`);
-	console.log(`Unresolved: ${unresolvedCount}`);
-	console.log(`Resolved %: ${pct}%`);
+	return BAD_TYPE_CHARS.some(ch => typeStr.includes(ch));
 }
 
-main();
+// ---------- Component detection ----------
+
+function isComponent (obj, ctx) {
+	if (!isPlainObject(obj)) return false;
+
+	// quick presence check
+	if (!hasComponentishKeys(obj)) return false;
+
+	// traits array rule
+	if (!traitsArrayOk(obj)) return false;
+
+	// grid column exclusion
+	if (hasGridColumnKey(obj)) return false;
+
+	// context-based exclusions
+	if (isTraitPropSpec(ctx)) return false;
+	if (isFunctionArgSpec(ctx)) return false;
+	if (isScriptActionPosition(ctx)) return false;
+
+	// functional trait exclusion
+	if (isFunctionalTrait(obj)) return false;
+
+	return true;
+}
+
+// ---------- Traversal ----------
+
+const resolvedOut = [];
+const unclassifiedOut = [];
+
+// For updating stats
+let totalComponents = 0;
+let resolvedComponents = 0;
+
+function cloneForExport (o) {
+	// Shallow clone is fine; we don't mutate nested trait defs here
+	return JSON.parse(JSON.stringify(o));
+}
+
+function classifyComponent (component, compPath) {
+	// Expand shorthand
+	normalizeTraitShorthand(component);
+
+	// If any trait path fails to resolve, we won't attempt classification,
+	// but we will still export to unclassified with the resolvable trait defs.
+	let traitsForWork = [];
+	let traitsResolved = false;
+	let traitResolveMissing = false;
+
+	if (Array.isArray(component.traits) && component.traits.length > 0) {
+		const { resolvedEntries, anyMissing } = resolveTraitsArrayEntries(component.traits);
+		traitsForWork = resolvedEntries;
+		traitResolveMissing = anyMissing;
+		traitsResolved = true;
+	}
+
+	// Base type / children rules
+	let baseType = component.type;
+	let baseWgts = Array.isArray(component.wgts) ? component.wgts : undefined;
+	let basePath;
+
+	if (!baseType || !baseWgts) {
+		if (traitsForWork.length > 0) {
+			const via = findTypeAndChildrenViaTraits(traitsForWork);
+			if (!baseType && via.type) {
+				baseType = via.type;
+				basePath = via.basePath;
+			}
+			if (!baseWgts && via.wgts)
+				baseWgts = via.wgts;
+		}
+	}
+
+	// If type has bad characters, force unclassified
+	if (baseType && containsBadTypeChars(baseType)) {
+		// Export to unclassified (with resolved trait defs if we have them)
+		const compExport = cloneForExport(component);
+		if (traitsResolved && traitsForWork.length > 0)
+			compExport.traits = traitsForWork.map(t => ({ ...t })); // each has {trait, def, ...}
+
+		unclassifiedOut.push({
+			path: compPath,
+			component: compExport
+		});
+
+		return false;
+	}
+
+	// If any trait failed to resolve, we skip classification attempt but still export unclassified
+	if (traitResolveMissing) {
+		const compExport = cloneForExport(component);
+		// keep only the resolvable traits with defs
+		if (traitsResolved)
+			compExport.traits = traitsForWork.map(t => ({ ...t }));
+
+		unclassifiedOut.push({
+			path: compPath,
+			component: compExport
+		});
+
+		return false;
+	}
+
+	// Classified if we know type (children optional)
+	if (baseType) {
+		resolvedOut.push({
+			path: compPath,
+			type: baseType,
+			...(basePath ? { basePath } : {}),
+			children: Array.isArray(baseWgts) ? baseWgts.length : 0
+		});
+
+		return true;
+	}
+
+	// If no type but we have traits, and we didn't find a type via trait chain -> unclassified
+	const compExport = cloneForExport(component);
+	if (traitsResolved && traitsForWork.length > 0)
+		compExport.traits = traitsForWork.map(t => ({ ...t }));
+
+	unclassifiedOut.push({
+		path: compPath,
+		component: compExport
+	});
+
+	return false;
+}
+
+function traverse (node, ctx) {
+	if (!isPlainObject(node) && !Array.isArray(node)) return;
+
+	if (isPlainObject(node)) {
+		// Consider node as potential component
+		if (isComponent(node, ctx)) {
+			totalComponents += 1;
+			const ok = classifyComponent(node, ctx.path.join('/'));
+			if (ok) resolvedComponents += 1;
+			// Continue traversal to find nested components (but do not traverse into `traits`)
+			// Traverse object keys except 'traits'
+			for (const [k, v] of Object.entries(node)) {
+				if (k === 'traits') continue; // never traverse into traits per spec
+				const childCtx = {
+					path: [...ctx.path, k],
+					parentKey: k,
+					grandparentKey: ctx.parentKey,
+					parentIsArray: Array.isArray(node),
+					parent: node[k]
+				};
+				traverse(v, childCtx);
+			}
+
+			return;
+		}
+
+		// Not a component (or excluded) — just traverse children, skipping 'traits'
+		for (const [k, v] of Object.entries(node)) {
+			if (k === 'traits') continue;
+			const childCtx = {
+				path: [...ctx.path, k],
+				parentKey: k,
+				grandparentKey: ctx.parentKey,
+				parentIsArray: Array.isArray(node),
+				parent: node[k]
+			};
+			traverse(v, childCtx);
+		}
+
+		return;
+	}
+
+	if (Array.isArray(node)) {
+		for (let i = 0; i < node.length; i++) {
+			const v = node[i];
+			const childCtx = {
+				path: [...ctx.path, String(i)],
+				parentKey: ctx.parentKey, // index is not used as "parentKey" for exclusion rules; we retain structural keys in parentKey above
+				grandparentKey: ctx.grandparentKey,
+				parentIsArray: true,
+				parent: node
+			};
+			traverse(v, childCtx);
+		}
+	}
+}
+
+// ---------- Run ----------
+
+traverse(dashboard, {
+	path: ['dashboard'],
+	parentKey: 'dashboard',
+	grandparentKey: null,
+	parentIsArray: false,
+	parent: dashboard
+});
+
+// Write outputs
+const RESOLVED_PATH = path.resolve(process.cwd(), 'resolved.json');
+const UNCLASSIFIED_PATH = path.resolve(process.cwd(), 'unclassified.json');
+
+fs.writeFileSync(RESOLVED_PATH, JSON.stringify(resolvedOut, null, 2), 'utf8');
+fs.writeFileSync(UNCLASSIFIED_PATH, JSON.stringify(unclassifiedOut, null, 2), 'utf8');
+
+// Stats
+const unresolved = totalComponents - resolvedComponents;
+const pct = totalComponents > 0 ? ((resolvedComponents / totalComponents) * 100).toFixed(2) : '0.00';
+
+console.log(`Resolved: ${resolvedComponents}`);
+console.log(`Unresolved: ${unresolved}`);
+console.log(`Total components: ${totalComponents}`);
+console.log(`% Resolved: ${pct}%`);

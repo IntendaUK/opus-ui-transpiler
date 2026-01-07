@@ -11,13 +11,15 @@
 		"start": "concurrently --kill-others \"nodemon node_modules/@intenda/opus-ui-packager/src/packager.js --includePaths=true\" \"npm run dev -- --host\"",
 		"dev": "vite --port 3000",
 		"build-json": "node node_modules/@intenda/opus-ui-packager/src/packager.js",
-		"build": "vite build"
+		"build": "vite build",
+		"transpile": "node transpile.js && npx eslint transpiled/src --fix && node copy.js"
 	},
 	"dependencies": {
 		"@intenda/opus-ui": ">=2.0.0 < 3.0.0",
 		"@intenda/opus-ui-components": "^2.1.4",
 		"@intenda/opus-ui-drag-move": "^2.0.1",
 		"@intenda/opus-ui-grid": "^2.0.0",
+		"eslint-plugin-react-compiler": "^19.1.0-rc.2",
 		"react": "^19.0.0",
 		"react-dom": "^19.0.0"
 	},

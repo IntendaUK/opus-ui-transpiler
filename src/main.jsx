@@ -4,24 +4,10 @@ import '@intenda/opus-ui-drag-move';
 import '@intenda/opus-ui-grid';
 
 //Opus
-import { loadApp, registerComponentTypes } from '@intenda/opus-ui';
-
-//Custom Components
-import CustomComponent from './components/customComponent';
-import propsCustomComponent from './components/customComponent/props';
+import { loadApp } from '@intenda/opus-ui';
 
 //Plugins
 import '@intenda/vite-plugin-opus-hot-reload/src/hotReload';
-
-//Styles
-import './main.css';
-
-//Custom Component Registration
-registerComponentTypes([{
-	type: 'customComponent',
-	component: CustomComponent,
-	propSpec: propsCustomComponent
-}]);
 
 //Pure Opus UI Application
 (async() => {

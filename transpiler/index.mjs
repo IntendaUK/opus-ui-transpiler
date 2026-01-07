@@ -84,9 +84,67 @@ const jsxLiteral = (value, indent = 0) => {
 		.join('\n');
 };
 
+const convertTemplateVariable = (value) => {
+	if (typeof value === 'string' && value.startsWith('$') && value.endsWith('$')) {
+		return value.slice(1, -1); // Remove $ from both ends
+	}
+	return null;
+};
+
+const buildElementWithProcessedWgts = (node, indent = 2) => {
+	// If known type -> JSX tree
+	const typePascal = toPascal(node.type);
+	const attrs = [];
+	// pipe optional root props if present
+	['container', 'id', 'scope', 'relId', 'traits', 'prps'].forEach(k => {
+		if (node[k] !== undefined) {
+			const lit = jsxLiteral(node[k], indent + 1);
+			attrs.push(`${' '.repeat(indent + 1)}${k}={${lit}}`);
+		}
+	});
+
+	let opening = `${' '.repeat(indent)}<${typePascal}`;
+	if (attrs.length) opening += '\n' + attrs.join('\n');
+
+	const children = Array.isArray(node.wgts) ? node.wgts : [];
+	if (!children.length) {
+		// self-close
+		return opening + (attrs.length ? `\n${' '.repeat(indent)}/>` : ' />');
+	}
+
+	const childrenJsx = children.map(ch => buildElement(ch, indent + 2)).join('\n');
+
+	return [
+		opening + (attrs.length ? '\n' : '') + '>',
+		childrenJsx,
+    `${' '.repeat(indent)}</${typePascal}>`
+	].join('\n');
+};
+
 const buildElement = (node, indent = 2) => {
+	// Check if node is a template variable (string starting and ending with $)
+	if (typeof node === 'string') {
+		const varName = convertTemplateVariable(node);
+		if (varName) {
+			console.log(`Found template variable: ${node} -> ${varName}`);
+			return `${' '.repeat(indent)}<Child mda={${varName}} />`;
+		}
+	}
+
+	// Check if node.wgts is a template variable
+	if (node && node.wgts && typeof node.wgts === 'string') {
+		const varName = convertTemplateVariable(node.wgts);
+		if (varName) {
+			console.log(`Found template variable in wgts: ${node.wgts} -> ${varName}`);
+			// Create a copy of the node with the template variable replaced
+			const newNode = { ...node, wgts: varName };
+			return buildElementWithProcessedWgts(newNode, indent);
+		}
+	}
+
 	// If no type -> Child mda fallback
-	if (!node.type) {
+	if (!node || !node.type) {
+		console.log(`No type found for node:`, node);
 		const mdaText = jsxLiteral(node, indent + 1);
 
 		return [

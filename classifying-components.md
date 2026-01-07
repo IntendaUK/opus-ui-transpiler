@@ -5,7 +5,7 @@ Whenever we transpile a component, we need to figure out the base type and child
 Write a node.js app that
 
 1. Reads from the current folder `app.json`  
-2. Traverses all objects within the json structure starting inside the `dashboard` object  
+2. Traverses all objects within the json structure starting inside the `dashboard` object  (while traversing, do not traverse into a 'traits' array)
 3. Ignore all objects unless they are components  
    An object is a component if: 
    * It has a type, scope, relId, acceptPrps, trait, or traits key, and  
@@ -160,16 +160,26 @@ Also, log in the console, how many are resolved, how many unresolved and the tot
 
 3.
 * Component has a type specified
+* Component has wgts specified
 * Component has traits
 * None of the trait defs have traits themselves in their root level
-* One or more of the trait defs have a type specified
 * None of the trait defs have a wgts array
 
 -> In this case, the base type is defined by the component's type property (we ignore the type in the traits' defs)
 -> The child components are defined by the component's wgts property
 
 4.
-* Component does not have a type specified
+* Component has a type specified
+* Component has no wgts specified
+* Component has traits
+* None of the trait defs have traits themselves in their root level
+* At most one of the trait defs have a wgts array
+
+-> In this case, the base type is defined by the component's type property (we ignore the type in the traits' defs)
+-> The child components are defined by the relevant trait's wgts property
+
+5.
+* Component does not have a type or wgts specified
 * Component has traits
 * None of the trait defs have traits themselves in their root level
 * One of the trait defs has a type
@@ -178,7 +188,7 @@ Also, log in the console, how many are resolved, how many unresolved and the tot
 -> In this case, the base type is defined by the relevant trait's type property
 -> The child components are defined by the component's wgts property
 
-5.
+6.
 * Component does not have a type specified
 * Component has traits
 * Component does not have a wgts array

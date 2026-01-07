@@ -5,8 +5,8 @@ This project must be able to take any opus-ui application and transpile it into 
 A project to be converted will look like this:
 
 your-project/
-	app/     -> contains all the .json files that the app is built from
-	public/  -> to be kept as is
+	app/     -> to be kept as is
+	public/  -> contains the app.json file that we will traverse later
 	src/     -> contains (possibly) many custom js files already built for the app
 
 Projects will always be vite applications and contain a main.jsx file within the src folder
@@ -86,9 +86,9 @@ import Startup from './dashboard/<resolved-startup-path>'; // e.g. './dashboard/
 
 The only thing we care about is the startup value. That tells us that the first dashboard we want to render resides in app/dashboard/appDashboard.json
 
-Once this has been done, we need to convert each file within the app/dashboard folder (recursively) to a jsx file within the src/dashboard folder. Do this with a breadth first search so we can ensure we're not missing any files.
+Once this has been done, we need to convert each file within the public/app.json file (recursively) to a jsx file within the src/dashboard folder. Do this with a breadth first search so we can ensure we're not missing any files. While traversing public/app.json we only care about objects if their key is "???.json". We can keep traversing it recursively (keeping track of the path) and only act once find .json files. We start inside the dashboard object of the public/app.json file
 
-If a file resides in app/dashboard/some/folder/index.json then the corresponding jsx file should be placed in src/dashboard/some/folder/index.jsx
+If a file resides in app.json/dashboard/some/folder/index.json then the corresponding jsx file should be placed in src/dashboard/some/folder/index.jsx
 
 Now let's look at some rules for how this transpilation should work.
 
